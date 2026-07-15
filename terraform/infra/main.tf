@@ -90,6 +90,7 @@ resource "google_compute_address" "shinobi_ip" {
   count  = var.enable_static_ip ? 1 : 0
   name   = "shinobi-ip"
   region = var.region
+  labels = var.labels
 
   lifecycle {
     prevent_destroy = true
