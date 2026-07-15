@@ -1,0 +1,23 @@
+**/.spec-state.json
+
+# SDD per-feature scratch — data in, artifacts out; contents never committed
+.specs/features/*/input-data/*
+.specs/features/*/spec-memory/*
+!.specs/features/*/input-data/README.md
+!.specs/features/*/spec-memory/README.md
+
+# Terraform
+terraform.tfvars
+*.tfstate
+*.tfstate.*
+.terraform/
+terraform/infra/tests/*
+
+# Migration: real runtime env + exported live config/DB (never commit)
+migration/deploy.env
+migration/export/
+
+# Agent worktrees
+.claude/worktrees/
+
+

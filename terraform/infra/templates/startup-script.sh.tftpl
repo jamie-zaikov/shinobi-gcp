@@ -1,0 +1,113 @@
+#!/bin/bash
+# shinobi-vm startup-script (rendered by templatefile() into instance metadata).
+#
+# Runs on EVERY boot and is idempotent, so a reboot re-applies the whole stack
+# cleanly (FR-3.3, FR-3.4):
+#   1. Prepare the working tree on the COS stateful partition (/var persists).
+#   2. Fetch secrets from Secret Manager (COS ships no gcloud; use the SDK image).
+#   3. Render shinobi.env (0600) from the fetched secrets — never committed.
+#   4. Render docker-compose.yml (Shinobi + Caddy; SQLite; no MariaDB/Tailscale).
+#   5. Bring the stack up (COS-portable compose runner).
+#   6. Probe camera RTSP reachability and log the result (FR-7.2).
+#
+# Values in $${...} are injected by Terraform; bash variables use $NAME.
+set -euo pipefail
+
+PROJECT_ID="${project_id}"
+ADMIN_USER="${admin_user}"
+SHINOBI_HOSTNAME="${shinobi_hostname}"
+SHINOBI_IMAGE="${shinobi_image}"
+CAMERA_RTSP_HOST="${camera_rtsp_host}"
+CAMERA_RTSP_PORT="${camera_rtsp_port}"
+
+BASE=/var/shinobi
+SECRETS_DIR="$BASE/secrets"
+
+log() { echo "[shinobi-startup] $*"; }
+
+# 1. Working tree on the stateful partition (config/DB + videos survive reboots).
+log "preparing working tree under $BASE"
+mkdir -p "$BASE/config" "$BASE/videos" "$SECRETS_DIR"
+chmod 0700 "$SECRETS_DIR"
+
+# 2. Fetch secrets from Secret Manager to 0600 files (authenticated via the VM's
+#    metadata-server identity; no secret value is ever written to a committed file).
+fetch_secret() {
+  local name="$1" dest="$2"
+  log "fetching secret $name"
+  docker run --rm --network host google/cloud-sdk:slim \
+    gcloud secrets versions access latest --secret="$name" --project="$PROJECT_ID" >"$dest"
+  chmod 0600 "$dest"
+}
+fetch_secret shinobi-admin-password "$SECRETS_DIR/admin_password"
+fetch_secret shinobi-cron-key "$SECRETS_DIR/cron_key"
+fetch_secret shinobi-plugins-key "$SECRETS_DIR/plugins_key"
+
+# 3. Render shinobi.env (0600) — DB_TYPE=sqlite3, secrets injected at runtime only.
+log "rendering shinobi.env"
+umask 077
+cat >"$BASE/shinobi.env" <<EOF
+ADMIN_USER=$ADMIN_USER
+ADMIN_PASSWORD=$(cat "$SECRETS_DIR/admin_password")
+CRON_KEY=$(cat "$SECRETS_DIR/cron_key")
+PLUGINS_KEY=$(cat "$SECRETS_DIR/plugins_key")
+DB_TYPE=sqlite3
+EOF
+chmod 0600 "$BASE/shinobi.env"
+
+# 4. Render docker-compose.yml. SQLite only; config/DB bind-mounted from the
+#    stateful disk so they survive container recreation (FR-6.2). Only Caddy
+#    publishes ports (80/443); Shinobi's 8080 stays internal. No MariaDB,
+#    Postgres, or Tailscale service in the default stack (FR-6.1, FR-7.3).
+log "rendering docker-compose.yml"
+cat >"$BASE/docker-compose.yml" <<EOF
+version: "3.8"
+services:
+  shinobi:
+    image: $SHINOBI_IMAGE
+    container_name: shinobi
+    restart: always
+    env_file:
+      - $BASE/shinobi.env
+    volumes:
+      - $BASE/config:/config
+      - $BASE/videos:/home/Shinobi/videos
+      - /etc/localtime:/etc/localtime:ro
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    restart: always
+    depends_on:
+      - shinobi
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    command: caddy reverse-proxy --from $SHINOBI_HOSTNAME --to shinobi:8080
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+EOF
+
+# 5. Launch idempotently via the COS-portable compose runner (COS has no compose
+#    plugin). `up -d` on every boot reconciles to the desired state (FR-3.4).
+log "launching docker-compose stack"
+docker run --rm \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$BASE:$BASE" \
+  -w "$BASE" \
+  docker/compose:latest -f "$BASE/docker-compose.yml" up -d
+
+# 6. Camera RTSP reachability probe (FR-7.2). Relies solely on the existing VPC
+#    route to the lab network via the IT-managed gateway (FR-7.3 — no sidecar).
+#    Logged, not fatal to boot; a failure is a blocking issue for camera use and
+#    is surfaced here and in the README verification section.
+if timeout 5 bash -c "</dev/tcp/$CAMERA_RTSP_HOST/$CAMERA_RTSP_PORT" 2>/dev/null; then
+  log "CAMERA REACHABLE: $CAMERA_RTSP_HOST:$CAMERA_RTSP_PORT"
+else
+  log "CAMERA UNREACHABLE: $CAMERA_RTSP_HOST:$CAMERA_RTSP_PORT — verify a VPC route to the lab CIDR exists via the IT-managed gateway (FR-7.1); see README 'Camera reachability verification'."
+fi
+
+log "startup-script complete"

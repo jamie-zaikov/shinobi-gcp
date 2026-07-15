@@ -1,0 +1,53 @@
+# Copy to terraform.tfvars and fill in real values. Do NOT commit terraform.tfvars.
+# This example contains placeholder, secret-free values only. Secrets are created
+# out-of-band in Secret Manager and are never stored in Terraform (NFR-2).
+
+# Required: the GCP project to deploy into (no default; plan fails fast if unset).
+project_id = "your-gcp-project-id"
+
+# Required (no defaults so real values never ship in the module). Set your own:
+shinobi_hostname = "nvr.example.org"           # public FQDN for Caddy TLS + DNS A-record
+admin_user       = "admin@example.org"         # Shinobi admin login (password is in Secret Manager)
+camera_rtsp_host = "10.0.0.10"                  # internal RTSP camera address
+lab_camera_cidr  = "10.0.0.0/24"               # internal range checked for VPC route existence
+
+# Optional overrides (defaults shown; uncomment to change).
+# region            = "us-central1"
+# zone              = "us-central1-a"
+# machine_type      = "e2-medium"
+# boot_image        = "cos-cloud/cos-stable"
+# boot_disk_size_gb = 30
+
+# Networking. Two modes:
+#  LOCAL mode (default): attach to network_name/subnet_name in this project via data sources.
+# network_name = "your-vpc"
+# subnet_name  = "your-subnet"
+#
+#  SHARED-VPC mode: attach directly to a Shared VPC subnet by self-link. Requires
+#  compute.networkUser on the subnet (network team) and host-project firewall rules.
+#  NOTE: a Shared VPC does not by itself guarantee a route to an on-prem/lab network —
+#  verify reachability (see the camera RTSP probe) before relying on it.
+# subnetwork_self_link = "projects/HOST_PROJECT/regions/us-central1/subnetworks/SUBNET"
+
+# Image pinning (reproducibility — Risk R4 / NFR-5). Prefer a digest over a tag.
+# Resolve the digest before deploying, then set it here:
+#   docker buildx imagetools inspect shinobisystems/shinobi:dev
+# shinobi_image_digest = "sha256:REPLACE_WITH_RESOLVED_DIGEST"
+# shinobi_image_tag    = "dev"   # used only when shinobi_image_digest is empty
+
+# Networking and access.
+# network_tag      = "shinobi"
+# app_source_cidrs = ["0.0.0.0/0"]
+# ssh_source_cidrs = []
+# enable_iap_ssh   = true
+# enable_static_ip = true
+
+# Secret Manager secret IDs (values populated out-of-band, never here).
+# secret_ids = ["shinobi-admin-password", "shinobi-cron-key", "shinobi-plugins-key"]
+
+# Camera reachability verification. camera_rtsp_host / lab_camera_cidr are required (set above).
+# camera_rtsp_port = 554
+
+# Instance state and labels.
+# vm_desired_status = "RUNNING"
+# labels            = {}
